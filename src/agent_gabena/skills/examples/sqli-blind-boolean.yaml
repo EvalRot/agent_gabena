@@ -1,0 +1,39 @@
+vuln_class: sqli-blind-boolean
+title: SQL Injection — Blind Boolean
+description: >
+  Boolean-based blind SQLi. An "always true" condition keeps the response close
+  to the baseline; an "always false" condition changes it. Detected via SmartDiff
+  body divergence between the baseline and the true/false payloads.
+severity: high
+
+applicable_types: [query, body, json, cookie, header]
+
+payloads:
+  - { id: 1, value: "' OR '1'='1",    strategy: append }
+  - { id: 2, value: "' AND '1'='2",   strategy: append }
+  - { id: 3, value: '" OR "1"="1',    strategy: append }
+  - { id: 4, value: '" AND "1"="2',   strategy: append }
+  - { id: 5, value: " OR 1=1-- -",    strategy: append }
+  - { id: 6, value: " AND 1=2-- -",   strategy: append }
+
+scan:
+  # >= 2 baselines so SmartDiff can learn dynamic noise before comparing bodies.
+  baseline_samples: 3
+  gate:
+    # Body comparison (SmartDiff): TRUE ≈ baseline, FALSE ≠ baseline -> divergence.
+    content_threshold: 0.98
+    structure_threshold: 0.98
+    # Bonus cheap signal: a DB error surfacing as 5xx.
+    status_in: [500]
+
+verdict:
+  criteria: >
+    Conclude "vulnerable" only if the responses show a boolean pattern: an
+    always-TRUE payload (e.g. OR 1=1 / ' OR '1'='1) produces a response close to
+    the baseline, while an always-FALSE payload (e.g. AND 1=2 / ' AND '1'='2)
+    produces a clearly different response (fewer/no rows, different content, or a
+    different status). A disclosed DB error message is also strong evidence.
+  false_positive_notes: >
+    WAF/block pages, unrelated dynamic content, and mere reflection of the payload
+    are NOT proof. The TRUE and FALSE responses must differ from each other in a
+    way consistent with the injected condition, not randomly.

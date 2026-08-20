@@ -1,0 +1,75 @@
+# agent_gabena configuration.
+# Copy this file to `config.toml` and adjust. `config.toml` is git-ignored
+# because it may hold an MCP bearer token.
+
+[mcp]
+# EvlrtScan embedded MCP server (Streamable HTTP, protocol revision 2026-07-28).
+url = "http://127.0.0.1:9876/mcp"
+# Bearer token if you enabled auth in EvlrtScan's MCP tab; empty = no auth.
+# Can also be supplied via the GABENA_MCP_TOKEN environment variable.
+token = ""
+# Protocol revision the server validates against. Do not change unless the
+# EvlrtScan server is upgraded.
+protocol_version = "2026-07-28"
+# Max concurrent MCP calls. Burp's MCP thread pool is small (4) — keep modest.
+concurrency = 4
+# Minimum seconds between MCP calls (simple client-side rate limit; 0 disables).
+min_interval = 0.05
+# Per-request HTTP timeout, seconds.
+timeout = 30.0
+
+[storage]
+# SQLite database file (created on first run).
+db_path = "agent_gabena.db"
+
+[collect]
+# Only ingest requests that are in Burp's target scope.
+in_scope_only = true
+# Restrict to these hosts (empty = all).
+hosts = []
+# Restrict to these HTTP methods (empty = all).
+methods = []
+# Skip static assets (js/css/images/fonts/...).
+exclude_static = true
+# Only ingest history items that have a response.
+has_response_only = true
+
+[llm]
+# Local LLM oracle — OpenAI-compatible endpoint (Ollama by default).
+# Used from the verdict phase (phase 3); kept here so config is stable.
+# Keep the model at or below ~14B per the project constraint.
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3:14b"
+api_key = "ollama"
+temperature = 0.0
+# Prompt-fitting budget. The oracle trims baseline/modified so the whole prompt
+# fits `num_ctx`. IMPORTANT: configure your server with the SAME context window
+# (Ollama: Modelfile `PARAMETER num_ctx`, or `OLLAMA_CONTEXT_LENGTH`), otherwise
+# the server may silently truncate the prompt.
+num_ctx = 16384             # model context window (prompt + output)
+max_output_tokens = 512     # reserved for the verdict (sent as max_tokens)
+chars_per_token = 3.0       # conservative estimate used to size the prompt
+
+[x8]
+# Hidden-parameter discovery via x8 (https://github.com/Sh1Yo/x8).
+# Path to the x8 executable (must be on PATH or an absolute path).
+binary = "x8"
+# Parameter wordlist x8 fuzzes with (x8 requires one).
+wordlist = ""
+# How many x8 processes to run in parallel. x8 itself is request-heavy, so keep modest.
+concurrency = 3
+# Per-endpoint x8 timeout, seconds.
+timeout = 300.0
+# Extra flags passed through to x8 verbatim (tune for your x8 version), e.g.
+# extra_args = ["--reflected-only", "-c", "10"]
+extra_args = []
+
+[scan]
+# Directory of declarative skill YAMLs (one per vuln class).
+# Empty = use the bundled example skills (src/agent_gabena/skills/examples).
+skills_dir = ""
+# Parallel scan workers (single process).
+concurrency = 4
+# Send suspicious baseline/payload pairs to the local LLM oracle for the final verdict.
+# false = accept the cheap deterministic signal as a (lower-confidence) positive.
+confirm_with_llm = true

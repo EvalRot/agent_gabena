@@ -1,0 +1,73 @@
+# Example skill — FORMAT REFERENCE for the declarative skill schema.
+#
+# Shows every part: payloads (each = one modified request) + scan.gate (the cheap
+# deterministic pre-filter that decides what reaches the LLM) + verdict (the LLM
+# instruction). This is a schema reference, not a curated attack skill — real
+# subclasses live in their own files (e.g. sqli-blind-time, sqli-blind-boolean),
+# each a separate vuln_class with its own request plan and gate.
+
+vuln_class: sqli
+title: SQL Injection
+description: >
+  Injects error-, boolean-, and time-based payloads and compares the baseline
+  and modified responses.
+severity: high
+
+# Which insertion-point types this skill is worth trying against.
+applicable_types: [query, body, json, cookie, header, path]
+
+# Modified requests to send. Each payload is sent as one request.
+#   id:       unique numeric label (1, 2, 3, ...)
+#   strategy: how the payload is combined with the original value (append|replace|insert|wrap)
+#   encoding: output encoding (default auto-detect)
+payloads:
+  - { id: 1, value: "'",                 strategy: append }
+  - { id: 2, value: "' OR '1'='1",       strategy: append }
+  - { id: 3, value: "' AND '1'='2",      strategy: append }
+  - { id: 4, value: "' OR SLEEP(5)-- -", strategy: append }
+
+scan:
+  # How many unmodified (baseline) requests to send. >= 2 lets SmartDiff learn
+  # which parts of the response are dynamic noise (timestamps, tokens, ...).
+  baseline_samples: 3
+  # Cheap deterministic gate: only exchanges that trip a signal reach the LLM.
+  # Any condition below is sufficient (OR).
+  gate:
+    error_patterns:
+      - "SQL syntax"
+      - "mysql_fetch"
+      - "ORA-[0-9]{5}"
+      - "SQLSTATE"
+      - "unclosed quotation mark"
+      - "PostgreSQL.*ERROR"
+    status_in: [500]
+    # Cheap raw-response checks (not body comparison):
+    header_change: true       # a response header name appeared/disappeared
+    time_threshold_ms: 4500
+    # Body comparison is done ONLY by SmartDiff (content / structure floors). High = sensitive.
+    content_threshold: 0.98
+    structure_threshold: 0.98
+
+verdict:
+  criteria: >
+    Conclude "vulnerable" only with concrete evidence: a database error disclosed
+    in the response, a boolean-condition divergence where the TRUE and FALSE
+    payloads produce meaningfully different responses, or a response delay matching
+    a time-based payload. Mere reflection of the payload is NOT sufficient evidence.
+  false_positive_notes: >
+    Generic 500 errors, WAF block pages, and unrelated content changes are not
+    proof. A delay must correlate with the time-based payload specifically, not
+    with general server slowness.
+  # Optional: skill-owned prompt templates (system + user). Omit to use built-in
+  # defaults. Placeholders: {{baseline}} {{modified}} {{payload}} {{criteria}}
+  # {{false_positive_notes}} {{param}} {{vuln_class}} {{signals}}
+  # (a custom `prompt` MUST contain {{baseline}} and {{modified}}). Example:
+  # prompt: |
+  #   SQL injection check on {{param}}. Injected: {{payload}}
+  #   Criteria: {{criteria}}
+  #   Signals: {{signals}}
+  #   BASELINE:
+  #   {{baseline}}
+  #   MODIFIED:
+  #   {{modified}}
+  #   Reply ONLY JSON: {"vulnerable":bool,"confidence":0..1,"evidence":"","reasoning":""}
