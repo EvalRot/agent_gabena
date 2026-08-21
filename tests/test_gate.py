@@ -53,6 +53,44 @@ def test_time_threshold_triggers():
     assert r.suspicious
 
 
+# -- time_delay (per-payload delay) -------------------------------------------
+
+_DELAY = Payload(id=1, value="' OR SLEEP(5)-- -", delay_ms=5000)
+
+
+def test_time_delay_triggers_on_payload_delay():
+    gate = GateSpec(time_delay=True)
+    r = evaluate_gate(gate, [_ex("x", elapsed=120)], [(_DELAY, _ex("x", elapsed=5300))])
+    assert r.suspicious and r.trigger_payload_ids == [1]
+    info = r.signals["per_payload"][1]
+    assert info["elapsed_ms"] == 5300
+    assert info["baseline_elapsed_ms"] == 120          # max of baselines
+    assert info["elapsed_delta_ms"] == 5180            # recorded for the oracle
+
+
+def test_time_delay_no_trigger_below_delay():
+    gate = GateSpec(time_delay=True)
+    r = evaluate_gate(gate, [_ex("x", elapsed=120)], [(_DELAY, _ex("x", elapsed=1200))])
+    assert r.suspicious is False
+    assert r.signals["per_payload"][1]["elapsed_ms"] == 1200   # still observed
+
+
+def test_time_delay_ignored_without_delay_ms():
+    # a payload with no delay_ms: the time_delay block never fires.
+    gate = GateSpec(time_delay=True)
+    r = evaluate_gate(gate, [_ex("x", elapsed=120)], [(P, _ex("x", elapsed=9000))])
+    assert r.suspicious is False
+    assert "elapsed_ms" not in r.signals["per_payload"][1]
+
+
+def test_time_delay_absolute_fallback_without_baseline():
+    gate = GateSpec(time_delay=True)
+    r = evaluate_gate(gate, [], [(_DELAY, _ex("x", elapsed=5300))])
+    assert r.suspicious
+    info = r.signals["per_payload"][1]
+    assert info["elapsed_ms"] == 5300 and "elapsed_delta_ms" not in info
+
+
 # -- SmartDiff ----------------------------------------------------------------
 
 _SD = GateSpec(content_threshold=0.98, structure_threshold=0.98)

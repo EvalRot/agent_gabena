@@ -8,18 +8,24 @@ severity: high
 applicable_types: [query, body, json, cookie, header]
 
 payloads:
-  - { id: 1, value: "' OR SLEEP(5)-- -",      strategy: append }
-  - { id: 2, value: "' AND SLEEP(5)-- -",     strategy: append }
-  - { id: 3, value: '" OR SLEEP(5)-- -',      strategy: append }
-  - { id: 4, value: " OR SLEEP(5)-- -",       strategy: append }
-  - { id: 5, value: "') OR SLEEP(5)-- -",     strategy: append }
-  - { id: 6, value: "'; SELECT SLEEP(5)-- -", strategy: append }
+  # delay_ms = the delay each payload injects (SLEEP(5) = 5000ms); the time_delay
+  # gate fires when the response is at least that slow.
+  - { id: 1, value: "' OR SLEEP(5)-- -",      strategy: append, delay_ms: 5000 }
+  - { id: 2, value: "' AND SLEEP(5)-- -",     strategy: append, delay_ms: 5000 }
+  - { id: 3, value: '" OR SLEEP(5)-- -',      strategy: append, delay_ms: 5000 }
+  - { id: 4, value: " OR SLEEP(5)-- -",       strategy: append, delay_ms: 5000 }
+  - { id: 5, value: "') OR SLEEP(5)-- -",     strategy: append, delay_ms: 5000 }
+  - { id: 6, value: "'; SELECT SLEEP(5)-- -", strategy: append, delay_ms: 5000 }
 
 scan:
-  # Time-based needs no baseline body comparison — the delay itself is the signal.
-  baseline_samples: 0
+  # One baseline as a reference: gives the oracle a normal response + a normal-latency
+  # reading. The delay itself is the gate signal, so no body comparison is done.
+  baseline_samples: 1
   gate:
-    time_threshold_ms: 4500
+    # Fire when a payload's response is at least as slow as its own delay_ms. The
+    # baseline latency is recorded into signals (elapsed_delta_ms) so the oracle can
+    # reject generally-slow endpoints where the added delay is small.
+    time_delay: true
 
 verdict:
   criteria: >

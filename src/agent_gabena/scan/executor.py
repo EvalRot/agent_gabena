@@ -140,9 +140,12 @@ class SkillExecutor:
         return lock
 
     async def _baselines(self, target: ScanTarget, n: int) -> list[ExchangePair]:
-        """N baseline responses for the target's endpoint (sent once, then cached)."""
-        if n <= 0:
-            return []
+        """N baseline responses for the target's endpoint (sent once, then cached).
+
+        Always sends at least one baseline: the oracle needs a reference response
+        (status/body) and a normal-latency reading regardless of what the skill declares.
+        """
+        n = max(1, n)
         async with self._lock(f"base:{target.endpoint_id}"):
             have = self._baseline_cache.setdefault(target.endpoint_id, [])
             while len(have) < n:

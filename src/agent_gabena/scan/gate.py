@@ -58,6 +58,7 @@ def evaluate_gate(
     insertion point, used to mask reflected input.
     """
     base_ex = baselines[0] if baselines else None
+    base_elapsed = _max_baseline_elapsed(baselines)
     sd = _SmartDiffCtx.build(gate, baselines, probe, probe_marker) if gate.smartdiff_enabled else None
 
     per_payload: dict[int, dict[str, Any]] = {}
@@ -68,7 +69,7 @@ def evaluate_gate(
         reasons: list[str] = []
         info: dict[str, Any] = {}
 
-        _cheap_signals(gate, base_ex, payload, ex, reasons, info)
+        _cheap_signals(gate, base_ex, base_elapsed, payload, ex, reasons, info)
         if sd is not None:
             sd.evaluate(payload, ex, reasons, info)
 
@@ -88,9 +89,16 @@ def evaluate_gate(
 # ---- cheap per-response signals --------------------------------------------
 
 
+def _max_baseline_elapsed(baselines: list[ExchangePair]) -> int | None:
+    """Slowest normal response time across baselines (None if unknown)."""
+    vals = [b.elapsed_ms for b in baselines if b.elapsed_ms is not None]
+    return max(vals) if vals else None
+
+
 def _cheap_signals(
     gate: GateSpec,
     base_ex: ExchangePair | None,
+    base_elapsed: int | None,
     payload: Payload,
     ex: ExchangePair,
     reasons: list[str],
@@ -117,6 +125,16 @@ def _cheap_signals(
             break
     if gate.reflect and payload.value and payload.value in mod_body:
         reasons.append("payload reflected")
+    if gate.time_delay and payload.delay_ms is not None and ex.elapsed_ms is not None:
+        # Cheap, FP-biased: fire when the response is at least as slow as the delay the
+        # payload injects. The baseline timing is recorded (not gated on) so the oracle
+        # can reject generally-slow endpoints where the delta is small.
+        info["elapsed_ms"] = ex.elapsed_ms
+        if base_elapsed is not None:
+            info["baseline_elapsed_ms"] = base_elapsed
+            info["elapsed_delta_ms"] = ex.elapsed_ms - base_elapsed
+        if ex.elapsed_ms >= payload.delay_ms:
+            reasons.append(f"elapsed {ex.elapsed_ms}ms >= payload delay {payload.delay_ms}ms")
     if (gate.time_threshold_ms is not None and ex.elapsed_ms is not None
             and ex.elapsed_ms >= gate.time_threshold_ms):
         reasons.append(f"elapsed {ex.elapsed_ms}ms >= {gate.time_threshold_ms}")

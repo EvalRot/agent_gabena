@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
+import logging
 import time
 from typing import Any, AsyncIterator
 
@@ -28,6 +30,9 @@ import httpx
 from .errors import McpProtocolError, McpToolError
 
 _PROTO_META_KEY = "io.modelcontextprotocol/protocolVersion"
+_LOG_MAX = 4000  # truncate logged JSON (proxy_history_get raw bodies are huge)
+
+log = logging.getLogger(__name__)
 
 
 class AsyncMcpClient:
@@ -119,6 +124,12 @@ class AsyncMcpClient:
         body = self._envelope(method, params)
         headers = self._headers(method, tool_name)
 
+        label = f"tools/call:{tool_name}" if tool_name else method
+        log.info("MCP call %s", label)
+        if log.isEnabledFor(logging.DEBUG):
+            shown = params.get("arguments") if tool_name else {k: v for k, v in params.items() if k != "_meta"}
+            log.debug("MCP -> %s args=%s", label, _short(shown))
+
         async with self._sema:
             await self._rate_limit()
             resp = await self._client.post(self._base_url, json=body, headers=headers)
@@ -132,6 +143,7 @@ class AsyncMcpClient:
 
         error = payload.get("error")
         if error is not None:
+            log.debug("MCP ERR %s error=%s", label, _short(error))
             raise McpProtocolError(
                 error.get("code"), error.get("message", "unknown"), error.get("data")
             )
@@ -139,6 +151,8 @@ class AsyncMcpClient:
         result = payload.get("result")
         if result is None:
             raise McpProtocolError(resp.status_code, "Missing 'result' in JSON-RPC response")
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug("MCP <- %s %s", label, _short(result))
         return result
 
     # -- MCP methods -----------------------------------------------------
@@ -220,6 +234,15 @@ class AsyncMcpClient:
             if next_offset is None or not items:
                 break
             offset = next_offset
+
+
+def _short(obj: Any) -> str:
+    """Compact JSON for logs; truncate so huge base64 bodies don't flood output."""
+    try:
+        s = json.dumps(obj, ensure_ascii=False, default=str)
+    except Exception:
+        s = str(obj)
+    return s if len(s) <= _LOG_MAX else f"{s[:_LOG_MAX]}...[+{len(s) - _LOG_MAX} chars]"
 
 
 def _first_text(result: dict[str, Any]) -> str | None:

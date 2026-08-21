@@ -66,6 +66,7 @@ class Payload(BaseModel):
     strategy: InjectionStrategy = InjectionStrategy.APPEND  # injection; maps to send_request `strategy`
     encoding: Encoding = Encoding.AUTO
     json_type: str | None = None                  # keep|object|array (JSON insertion points)
+    delay_ms: int | None = None                   # expected injected delay (ms) for the time_delay gate
 
     @model_validator(mode="after")
     def _check_json_type(self) -> "Payload":
@@ -73,6 +74,8 @@ class Payload(BaseModel):
             raise ValueError(
                 f"payload {self.id}: json_type must be one of {sorted(_JSON_TYPES)}"
             )
+        if self.delay_ms is not None and self.delay_ms < 0:
+            raise ValueError(f"payload {self.id}: delay_ms must be >= 0")
         return self
 
 
@@ -90,7 +93,8 @@ class GateSpec(BaseModel):
     header_change: bool = False                    # a response header name added/removed vs baseline
     error_patterns: list[str] = Field(default_factory=list)  # regex present in modified, absent in baseline
     reflect: bool = False                          # payload value reflected in modified body
-    time_threshold_ms: float | None = None         # any modified with elapsed_ms >= this
+    time_delay: bool = False                        # modified elapsed_ms >= the payload's own delay_ms
+    time_threshold_ms: float | None = None         # any modified with elapsed_ms >= this (absolute)
     content_threshold: float | None = None         # SmartDiff: content_sim >= this counts as "similar"
     structure_threshold: float | None = None       # SmartDiff: structure_sim >= this counts as "similar"
 
@@ -120,6 +124,7 @@ class GateSpec(BaseModel):
             or self.header_change
             or self.error_patterns
             or self.reflect
+            or self.time_delay
             or self.time_threshold_ms is not None
             or self.smartdiff_enabled
         )

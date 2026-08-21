@@ -150,6 +150,79 @@ async def test_smartdiff_no_body_change_not_suspicious():
     assert oracle.calls == 0
 
 
+# -- time_delay path ----------------------------------------------------------
+
+
+class FakeTimeClient:
+    """send_request stub whose elapsed_ms depends on the payload (baseline is fast)."""
+
+    def __init__(self, baseline_ms: int, payload_ms: dict[str, int]):
+        self.baseline_ms = baseline_ms
+        self.payload_ms = payload_ms
+        self.sends: list[str | None] = []
+        self.signals_seen: list[dict] = []
+
+    async def send_request(self, request, host, port, *, secure=True,
+                           insertion_point=None, payload=None, strategy="append", **opts):
+        self.sends.append(payload)
+        elapsed = self.baseline_ms if payload is None else self.payload_ms.get(payload, self.baseline_ms)
+        return {
+            "request_line": "GET /a",
+            "status_code": 200,
+            "response_headers": [{"name": "Content-Type", "value": "text/html"}],
+            "response_body": {"encoding": "text", "content": "ok"},
+            "elapsed_ms": elapsed,
+            "response_length": 2,
+        }
+
+
+TIME_SKILL = Skill(
+    vuln_class="sqli-time",
+    title="SQLi time",
+    applicable_types=[ParamType.QUERY],
+    payloads=[Payload(id=1, value="' OR SLEEP(5)-- -", delay_ms=5000)],
+    scan=ScanConfig(baseline_samples=1, gate=GateSpec(time_delay=True)),
+    verdict=VerdictSpec(criteria="delay tracks the SLEEP payload."),
+)
+
+
+class RecordingOracle(FakeOracle):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.signals: list[dict] = []
+
+    async def judge(self, request) -> Verdict:
+        self.signals.append(request.signals)
+        return await super().judge(request)
+
+
+async def test_time_delay_sends_baseline_and_feeds_timing_to_oracle():
+    client = FakeTimeClient(baseline_ms=120, payload_ms={"' OR SLEEP(5)-- -": 5300})
+    oracle = RecordingOracle(vulnerable=True, confidence=0.9)
+    ex = SkillExecutor(client, {"sqli-time": TIME_SKILL}, oracle)
+
+    result = await ex.execute(_target(vc="sqli-time"))
+    assert result.status == "done"
+    assert result.verdict is not None and result.verdict.vulnerable
+    assert client.sends == [None, "' OR SLEEP(5)-- -"]     # 1 baseline + 1 payload
+    assert oracle.calls == 1
+    sig = oracle.signals[0]
+    assert sig["elapsed_ms"] == 5300 and sig["elapsed_delta_ms"] == 5180
+
+
+async def test_baseline_floor_sends_one_even_when_declared_zero():
+    skill = Skill(
+        vuln_class="sqli-time", title="t", applicable_types=[ParamType.QUERY],
+        payloads=[Payload(id=1, value="' OR SLEEP(5)-- -", delay_ms=5000)],
+        scan=ScanConfig(baseline_samples=0, gate=GateSpec(time_delay=True)),
+        verdict=VerdictSpec(criteria="c"),
+    )
+    client = FakeTimeClient(baseline_ms=120, payload_ms={"' OR SLEEP(5)-- -": 5300})
+    ex = SkillExecutor(client, {"sqli-time": skill}, FakeOracle())
+    await ex.execute(_target(vc="sqli-time"))
+    assert client.sends.count(None) == 1                   # floor of 1 baseline honored
+
+
 # -- caching + passthrough ----------------------------------------------------
 
 
