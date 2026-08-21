@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS idx_endpoints_host ON endpoints(host);
 -- its Burp id so the full baseline request/response can be fetched for scanning.
 CREATE TABLE IF NOT EXISTS requests (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    burp_id        INTEGER NOT NULL UNIQUE,
+    burp_id        INTEGER UNIQUE,          -- Burp history id; NULL for non-history sources (site map)
     endpoint_id    INTEGER REFERENCES endpoints(id) ON DELETE CASCADE,
     method         TEXT    NOT NULL,
     scheme         TEXT,
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS requests (
     request_raw    TEXT,                   -- base64 of raw request bytes (project-independent replay)
     status_code    INTEGER,
     in_scope       INTEGER,                -- 0/1
+    source         TEXT    NOT NULL DEFAULT 'history',  -- history|sitemap (how the request was collected)
     params_extracted INTEGER NOT NULL DEFAULT 0,
     first_seen     TEXT,
     ingested_at    TEXT    NOT NULL
@@ -148,9 +149,65 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     rq = _columns(conn, "requests")
     if "request_raw" not in rq:
         conn.execute("ALTER TABLE requests ADD COLUMN request_raw TEXT")
+    if "source" not in rq:
+        conn.execute("ALTER TABLE requests ADD COLUMN source TEXT NOT NULL DEFAULT 'history'")
+
+    # burp_id was originally NOT NULL; site-map requests have no Burp id, so it must
+    # become nullable. SQLite cannot drop a NOT NULL constraint via ALTER, so rebuild
+    # the table once (nothing FK-references requests, so this is safe).
+    if _burp_id_not_null(conn):
+        _rebuild_requests_nullable_burp_id(conn)
 
     # Index on x8_status must be created after the column is guaranteed to exist.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_endpoints_x8_status ON endpoints(x8_status)")
+
+
+def _burp_id_not_null(conn: sqlite3.Connection) -> bool:
+    for r in conn.execute("PRAGMA table_info(requests)").fetchall():
+        if r["name"] == "burp_id":
+            return bool(r["notnull"])
+    return False
+
+
+def _rebuild_requests_nullable_burp_id(conn: sqlite3.Connection) -> None:
+    """Rebuild `requests` so burp_id is nullable, preserving all rows and ids."""
+    conn.executescript(
+        """
+        CREATE TABLE requests_new (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            burp_id        INTEGER UNIQUE,
+            endpoint_id    INTEGER REFERENCES endpoints(id) ON DELETE CASCADE,
+            method         TEXT    NOT NULL,
+            scheme         TEXT,
+            host           TEXT    NOT NULL,
+            port           INTEGER,
+            path           TEXT,
+            url            TEXT    NOT NULL,
+            mime_type      TEXT,
+            content_type   TEXT,
+            request_raw    TEXT,
+            status_code    INTEGER,
+            in_scope       INTEGER,
+            source         TEXT    NOT NULL DEFAULT 'history',
+            params_extracted INTEGER NOT NULL DEFAULT 0,
+            first_seen     TEXT,
+            ingested_at    TEXT    NOT NULL
+        );
+        INSERT INTO requests_new
+            (id, burp_id, endpoint_id, method, scheme, host, port, path, url,
+             mime_type, content_type, request_raw, status_code, in_scope, source,
+             params_extracted, first_seen, ingested_at)
+        SELECT
+            id, burp_id, endpoint_id, method, scheme, host, port, path, url,
+            mime_type, content_type, request_raw, status_code, in_scope, source,
+            params_extracted, first_seen, ingested_at
+        FROM requests;
+        DROP TABLE requests;
+        ALTER TABLE requests_new RENAME TO requests;
+        CREATE INDEX IF NOT EXISTS idx_requests_endpoint ON requests(endpoint_id);
+        CREATE INDEX IF NOT EXISTS idx_requests_host     ON requests(host);
+        """
+    )
 
 
 def init_db(conn: sqlite3.Connection) -> None:

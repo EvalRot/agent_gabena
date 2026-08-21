@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+
 from agent_gabena.models import ParamSource, ParamType
-from agent_gabena.x8.runner import parse_x8_output
+from agent_gabena.x8.runner import _parse_raw_request, parse_x8_output
 
 
 def test_parse_found_params():
@@ -43,3 +45,25 @@ def test_parse_object_form_and_bare_names():
     text = '{"found_params":["token","next"]}'
     points = parse_x8_output(text, ParamType.QUERY)
     assert {p.name for p in points} == {"token", "next"}
+
+
+# -- raw request parsing (feeds x8 headers/body without an MCP round-trip) ----
+
+
+def _b64(raw: str) -> str:
+    return base64.b64encode(raw.encode()).decode()
+
+
+def test_parse_raw_request_splits_headers_and_body():
+    raw = _b64("POST /a HTTP/1.1\r\nHost: ex.com\r\nCookie: s=1\r\nContent-Length: 5\r\n\r\nhello")
+    parsed = _parse_raw_request(raw)
+    names = {h["name"]: h["value"] for h in parsed["request_headers"]}
+    assert names == {"Host": "ex.com", "Cookie": "s=1", "Content-Length": "5"}
+    assert parsed["request_body"]["content"] == "hello"
+
+
+def test_parse_raw_request_no_body():
+    raw = _b64("GET /a?x=1 HTTP/1.1\r\nHost: ex.com\r\n\r\n")
+    parsed = _parse_raw_request(raw)
+    assert parsed["request_body"]["content"] == ""
+    assert {h["name"] for h in parsed["request_headers"]} == {"Host"}

@@ -16,6 +16,7 @@ import httpx
 import typer
 
 from .collect import collect as run_collect
+from .collect import collect_sitemap as run_collect_sitemap
 from .config import Config
 from .llm import LocalOracle
 from .mcp import AsyncMcpClient, McpError
@@ -167,6 +168,57 @@ def collect(
     typer.echo(f"  insertion points new: {stats.insertion_points_new}")
     if stats.param_errors:
         typer.secho(f"  param errors:         {stats.param_errors}", fg=typer.colors.YELLOW)
+
+
+@app.command()
+def sitemap(
+    config: Optional[str] = ConfigOpt,
+    host: Optional[List[str]] = typer.Option(
+        None, "--host", "-H", help="Host(s) to pull from the Burp site map (REQUIRED, repeatable)."
+    ),
+    in_scope: Optional[bool] = typer.Option(
+        None, "--in-scope/--all-scope", help="Override the config scope filter."
+    ),
+    limit: Optional[int] = typer.Option(
+        None, "--limit", "-n", help="Stop after ingesting this many site-map entries."
+    ),
+) -> None:
+    """Collect request/response entries from the Burp site map for the given host(s).
+
+    Unlike `collect` (proxy history), this reads Burp's site map and requires at
+    least one --host. Entries are stored as endpoints/requests/insertion points in
+    the same database, so `discover` and `scan` work on them unchanged.
+    """
+    if not host:
+        typer.secho("At least one --host is required for sitemap.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
+
+    cfg = _load(config)
+    conn = connect(cfg.storage.db_path)
+    init_db(conn)
+    typer.secho(f"Collecting site map for host(s): {', '.join(host)}", fg=typer.colors.CYAN)
+
+    async def _run():
+        async with _client(cfg) as client:
+            return await run_collect_sitemap(
+                cfg, conn, client, hosts=host, in_scope=in_scope, limit=limit,
+            )
+
+    try:
+        stats = asyncio.run(_run())
+    except (McpError, httpx.HTTPError, OSError) as exc:
+        typer.secho(f"Site map collection failed ({cfg.mcp.url}): {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    finally:
+        conn.close()
+
+    typer.secho("Site map collection complete.", fg=typer.colors.GREEN)
+    typer.echo(f"  requests seen:        {stats.requests_seen}")
+    typer.echo(f"  requests new:         {stats.requests_new}")
+    typer.echo(f"  endpoints new:        {stats.endpoints_new}")
+    typer.echo(f"  insertion points new: {stats.insertion_points_new}")
+    if stats.errors:
+        typer.secho(f"  errors:               {len(stats.errors)}", fg=typer.colors.YELLOW)
 
 
 @app.command()

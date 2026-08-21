@@ -62,10 +62,12 @@ def endpoints_for_x8(
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
     limit_sql = f"LIMIT {int(limit)}" if limit else ""
     sql = f"""
-        SELECT e.id AS endpoint_id, e.method AS method, r.burp_id AS burp_id, r.url AS url
+        SELECT e.id AS endpoint_id, e.method AS method,
+               r.burp_id AS burp_id, r.url AS url, r.request_raw AS request_raw
         FROM endpoints e
         JOIN requests r ON r.id = (
-            SELECT id FROM requests WHERE endpoint_id = e.id ORDER BY id LIMIT 1
+            SELECT id FROM requests WHERE endpoint_id = e.id
+            ORDER BY (request_raw IS NULL), id LIMIT 1
         )
         {where_sql}
         ORDER BY e.id
@@ -134,6 +136,56 @@ def upsert_request(
     return int(cur.lastrowid), True
 
 
+def upsert_sitemap_request(
+    conn: sqlite3.Connection, req: CandidateRequest, endpoint_id: int, request_raw: str | None
+) -> tuple[int, bool]:
+    """Insert (or update) the site-map representative request for an endpoint.
+
+    Site-map entries have no Burp id, so they are keyed by endpoint + source: one
+    ``source='sitemap'`` request per endpoint. ``burp_id`` is NULL and
+    ``params_extracted`` is set (params are supplied inline, no get-by-id follow-up).
+    Returns ``(request_id, created)``.
+    """
+    in_scope = None if req.in_scope is None else int(req.in_scope)
+    existing = conn.execute(
+        "SELECT id FROM requests WHERE endpoint_id=? AND source='sitemap' LIMIT 1",
+        (endpoint_id,),
+    ).fetchone()
+
+    if existing is not None:
+        conn.execute(
+            """
+            UPDATE requests SET
+                method=?, scheme=?, host=?, port=?, path=?, url=?,
+                mime_type=?, content_type=?, status_code=?, in_scope=?, request_raw=?
+            WHERE id=?
+            """,
+            (
+                req.method, req.scheme, req.host, req.port, req.path, req.url,
+                req.mime_type, req.content_type, req.status_code, in_scope, request_raw,
+                int(existing["id"]),
+            ),
+        )
+        return int(existing["id"]), False
+
+    now = _now()
+    cur = conn.execute(
+        """
+        INSERT INTO requests
+            (burp_id, endpoint_id, method, scheme, host, port, path, url,
+             mime_type, content_type, request_raw, status_code, in_scope, source,
+             params_extracted, first_seen, ingested_at)
+        VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sitemap', 1, ?, ?)
+        """,
+        (
+            endpoint_id, req.method, req.scheme, req.host, req.port, req.path, req.url,
+            req.mime_type, req.content_type, request_raw, req.status_code, in_scope,
+            now, now,
+        ),
+    )
+    return int(cur.lastrowid), True
+
+
 def requests_needing_params(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Requests whose insertion points have not been extracted yet."""
     return conn.execute(
@@ -158,7 +210,7 @@ def mark_request_params_extracted(
 
 
 def existing_burp_ids(conn: sqlite3.Connection) -> set[int]:
-    rows = conn.execute("SELECT burp_id FROM requests").fetchall()
+    rows = conn.execute("SELECT burp_id FROM requests WHERE burp_id IS NOT NULL").fetchall()
     return {int(r["burp_id"]) for r in rows}
 
 

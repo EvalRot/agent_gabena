@@ -235,6 +235,26 @@ class AsyncMcpClient:
                 break
             offset = next_offset
 
+    async def site_map_list(self, **filters: Any) -> dict[str, Any]:
+        """``site_map_list`` — paginated Site Map entries (self-contained: raw + params)."""
+        args = {k: v for k, v in filters.items() if v is not None}
+        return await self.call_tool("site_map_list", args)
+
+    async def iter_site_map(
+        self, page_size: int = 50, **filters: Any
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield every Site Map entry matching *filters*, paging via ``nextOffset``."""
+        offset = 0
+        while True:
+            page = await self.site_map_list(offset=offset, limit=page_size, **filters)
+            items = page.get("items", [])
+            for item in items:
+                yield item
+            next_offset = page.get("nextOffset")
+            if next_offset is None or not items:
+                break
+            offset = next_offset
+
 
 def _short(obj: Any) -> str:
     """Compact JSON for logs; truncate so huge base64 bodies don't flood output."""

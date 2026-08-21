@@ -54,10 +54,11 @@ def _select_targets(
         targets.append(
             X8Target(
                 endpoint_id=int(r["endpoint_id"]),
-                burp_id=int(r["burp_id"]),
+                burp_id=int(r["burp_id"]) if r["burp_id"] is not None else None,
                 method=method,
                 url=r["url"],
                 param_type=ptype,
+                request_raw=r["request_raw"],
             )
         )
     return targets

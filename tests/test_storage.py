@@ -134,6 +134,71 @@ def test_max_burp_id_cursor():
     assert repo.max_burp_id(conn) == 42
 
 
+def test_sitemap_request_has_null_burp_id_and_source():
+    conn = _conn()
+    eid, _ = repo.upsert_endpoint(conn, _endpoint())
+    req = CandidateRequest(method="GET", host="ex.com", url="http://ex.com/a", path="/a")
+    rid, created = repo.upsert_sitemap_request(conn, req, eid, "cmF3")
+    assert created is True
+    row = conn.execute("SELECT burp_id, source, request_raw FROM requests WHERE id=?", (rid,)).fetchone()
+    assert row["burp_id"] is None
+    assert row["source"] == "sitemap"
+    assert row["request_raw"] == "cmF3"
+    # site-map rows do not poison the proxy incremental cursor
+    assert repo.max_burp_id(conn) is None
+    # one sitemap representative per endpoint -> re-upsert updates in place
+    rid2, created2 = repo.upsert_sitemap_request(conn, req, eid, "bmV3")
+    assert created2 is False and rid2 == rid
+    assert repo.count_requests(conn) == 1
+
+
+def test_existing_burp_ids_ignores_null():
+    conn = _conn()
+    eid, _ = repo.upsert_endpoint(conn, _endpoint())
+    repo.upsert_request(conn, _req(5), eid)
+    repo.upsert_sitemap_request(conn, CandidateRequest(method="GET", host="ex.com",
+                                                       url="http://ex.com/a", path="/a"), eid, "cmF3")
+    assert repo.existing_burp_ids(conn) == {5}
+
+
+def test_migration_makes_burp_id_nullable():
+    # Simulate a pre-existing DB with the OLD schema (burp_id NOT NULL, no source).
+    conn = dbmod.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE endpoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, signature TEXT NOT NULL UNIQUE,
+            method TEXT NOT NULL, host TEXT NOT NULL, path TEXT, first_seen TEXT NOT NULL
+        );
+        CREATE TABLE requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, burp_id INTEGER NOT NULL UNIQUE,
+            endpoint_id INTEGER REFERENCES endpoints(id) ON DELETE CASCADE,
+            method TEXT NOT NULL, scheme TEXT, host TEXT NOT NULL, port INTEGER, path TEXT,
+            url TEXT NOT NULL, mime_type TEXT, content_type TEXT, status_code INTEGER,
+            in_scope INTEGER, params_extracted INTEGER NOT NULL DEFAULT 0,
+            first_seen TEXT, ingested_at TEXT NOT NULL
+        );
+        """
+    )
+    eid, _ = repo.upsert_endpoint(conn, _endpoint())
+    conn.execute(
+        "INSERT INTO requests (burp_id, endpoint_id, method, host, url, ingested_at) "
+        "VALUES (9, ?, 'GET', 'ex.com', 'http://ex.com/a', 'now')", (eid,)
+    )
+    conn.commit()
+
+    dbmod.init_db(conn)  # runs migrations: adds source + rebuilds nullable burp_id
+
+    assert dbmod._burp_id_not_null(conn) is False
+    assert repo.count_requests(conn) == 1                 # existing row preserved
+    assert conn.execute("SELECT burp_id FROM requests").fetchone()["burp_id"] == 9
+    # now a NULL-burp_id site-map row can be inserted
+    req = CandidateRequest(method="GET", host="ex.com", url="http://ex.com/b", path="/b")
+    e2, _ = repo.upsert_endpoint(conn, _endpoint(sig="GET ex.com/b", path="/b"))
+    _, created = repo.upsert_sitemap_request(conn, req, e2, "cmF3")
+    assert created is True
+
+
 def test_summaries():
     conn = _conn()
     eid, _ = repo.upsert_endpoint(conn, _endpoint(sig="GET a.com/a", host="a.com"))

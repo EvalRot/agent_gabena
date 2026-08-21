@@ -46,7 +46,7 @@ class ScanTarget:
     json_path: str | None
     sample_value: str | None
     method: str
-    burp_id: int          # representative request (reference only)
+    burp_id: int | None   # representative request (reference only; None for site-map rows)
     url: str
     # Project-independent replay: the request is sent from these stored bytes, not a Burp id.
     request_raw: str | None
@@ -110,7 +110,7 @@ def select_targets(
             json_path=r["json_path"] or None,
             sample_value=r["sample_value"],
             method=r["method"],
-            burp_id=int(r["burp_id"]),
+            burp_id=int(r["burp_id"]) if r["burp_id"] is not None else None,
             url=r["url"],
             request_raw=r["request_raw"],
             host=r["host"],

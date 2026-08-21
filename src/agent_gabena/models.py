@@ -71,9 +71,9 @@ class InsertionPoint(BaseModel):
 
 
 class CandidateRequest(BaseModel):
-    """A raw request captured from Burp proxy history, linked to an endpoint."""
+    """A raw request captured from Burp (proxy history or site map), linked to an endpoint."""
 
-    burp_id: int
+    burp_id: int | None = None   # Burp history id; None for site-map requests (no id)
     method: str
     scheme: str | None = None
     host: str

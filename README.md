@@ -83,6 +83,7 @@ gabena collect                   # INCREMENTAL by default: only items newer than
 gabena collect --full            # re-scan the whole history from the first request
 gabena collect --since-id 4200   # start from an explicit Burp id (id > 4200)
 gabena collect --host example.com --in-scope --limit 500
+gabena sitemap --host example.com    # ingest request/response entries from Burp's SITE MAP (host REQUIRED)
 gabena discover                  # find hidden params on collected endpoints via x8 (parallel)
 gabena discover --host example.com --concurrency 4
 gabena discover --rescan         # re-run x8 on endpoints already scanned

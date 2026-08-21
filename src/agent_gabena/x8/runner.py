@@ -13,6 +13,7 @@ your x8 version differs.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 from dataclasses import dataclass, field
@@ -21,15 +22,40 @@ from typing import Any
 from ..models import InsertionPoint, ParamSource, ParamType
 
 
+def _parse_raw_request(request_raw_b64: str) -> dict[str, Any]:
+    """Decode base64 raw request bytes into {request_headers, request_body}.
+
+    Mirrors the shape ``proxy_history_get`` returned before, so ``_build_command``
+    is unchanged: ``request_headers`` is a list of ``{name, value}`` (the request
+    line is skipped) and ``request_body`` is ``{"content": <str>}``.
+    """
+    raw = base64.b64decode(request_raw_b64)
+    sep = b"\r\n\r\n" if b"\r\n\r\n" in raw else b"\n\n"
+    head, _, body = raw.partition(sep)
+    lines = head.decode("latin-1", errors="replace").split("\n")
+    headers: list[dict[str, str]] = []
+    for line in lines[1:]:  # skip the request line
+        line = line.rstrip("\r")
+        if not line or ":" not in line:
+            continue
+        name, _, value = line.partition(":")
+        headers.append({"name": name.strip(), "value": value.strip()})
+    return {
+        "request_headers": headers,
+        "request_body": {"content": body.decode("utf-8", errors="replace")},
+    }
+
+
 @dataclass
 class X8Target:
     """One endpoint to fuzz with x8."""
 
     endpoint_id: int
-    burp_id: int          # representative request driving the fuzz
+    burp_id: int | None    # representative request's Burp id (reference only; None for site map)
     method: str
     url: str
     param_type: ParamType  # query for GET-like, body otherwise
+    request_raw: str | None = None  # base64 raw request bytes (source of headers/body for x8)
 
 
 @dataclass
@@ -109,13 +135,15 @@ class X8Runner:
         return await self.run(target)
 
     async def run(self, target: X8Target) -> X8Result:
-        # Fetch the representative request so x8 replays real headers/cookies/body.
+        # Replay the representative request's real headers/cookies/body from the raw
+        # bytes stored at collect time (project-independent; works for site-map
+        # endpoints too, which have no Burp id).
+        if not target.request_raw:
+            return X8Result(target.endpoint_id, error="no stored request bytes (re-run collect)")
         try:
-            full = await self._client.proxy_history_get(
-                target.burp_id, include=["request_headers", "request_body"]
-            )
-        except Exception as exc:  # MCP fetch failure -> report, don't crash the run
-            return X8Result(target.endpoint_id, error=f"fetch request failed: {exc}")
+            full = _parse_raw_request(target.request_raw)
+        except Exception as exc:  # malformed raw -> report, don't crash the run
+            return X8Result(target.endpoint_id, error=f"parse request failed: {exc}")
 
         cmd = self._build_command(target, full)
         try:
